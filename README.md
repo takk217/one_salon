@@ -70,7 +70,7 @@ cloudflared tunnel --url http://localhost:3000   # 表示された https://〜.t
 
 1. **AWS アカウントを作る**：リージョンは「アジアパシフィック（東京）」。ルートユーザーには MFA を付ける。
 2. **メールの送り方を決める**（ログインのコードを送るのに必須）：最初は Gmail のアプリパスワードが手軽です（`smtps://you%40gmail.com:アプリパスワード@smtp.gmail.com:465`）。お店が増えたら Amazon SES に。
-3. **まとめて作る**：CloudFormation →「スタックの作成」→「テンプレートファイルのアップロード」で `deploy/aws/cloudformation.yaml` を選ぶ。
+3. **まとめて作る**：CloudFormation →「スタックの作成」→ **「新しいリソースを使用（標準）」**（「リソースをインポート」ではない）→「テンプレートファイルのアップロード」で `deploy/aws/cloudformation.yaml` を選ぶ。
    スタック名は `salon-karte`、`AlertEmail` に自分のアドレス。「IAM リソースを作成することを承認します」にチェックして作成（5分ほど）。
    予算アラートの確認メールは届かないことがあります（届くのはアラートのときだけ）。
 4. **できたものを確かめる**：スタックの「出力」に、固定IP（`PublicIpAddress`）とアプリのアドレス（`AppUrl`）が出ます。

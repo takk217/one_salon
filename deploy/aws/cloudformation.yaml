@@ -1,35 +1,37 @@
+# サロン投稿・カルテ帳の本番サーバー（EC2 1台）。
+# サーバー・固定IP・ファイアウォール・バックアップ用のS3・サーバーの権限・予算アラートをまとめて作ります。
+# 作り方は README の「本番（AWS EC2）」を見てください。
+# 注意：CloudFormation は日本語をうまく表示できないため、このファイルの中で AWS に送られる文字は英語だけにしています
+# （「#」で始まるコメントは AWS に送られないので日本語で大丈夫です）。
 AWSTemplateFormatVersion: "2010-09-09"
-Description: >-
-  サロン投稿・カルテ帳の本番サーバー（EC2 1台）。サーバー・固定IP・ファイアウォール・
-  バックアップ用のS3バケット・サーバーの権限・予算アラートをまとめて作ります。
-  作り方は README の「本番（AWS EC2）」を見てください。
+Description: salon-karte production server (1 EC2 instance, Elastic IP, web firewall, S3 backups, budget alert)
 
 Parameters:
   AlertEmail:
     Type: String
-    Description: 予算アラートの送り先メールアドレス
+    Description: Email address that receives budget alerts
     AllowedPattern: "^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$"
-    ConstraintDescription: メールアドレスの形で入れてください
+    ConstraintDescription: Must be an email address
   MonthlyBudgetUSD:
     Type: Number
     Default: 15
     MinValue: 1
-    Description: 1か月の予算（米ドル）。80%を超えたとき・超えそうなときにメールが届きます（クレジットを使う前の金額で見ます）
+    Description: Monthly budget in USD. You get an email at 80% (actual) and when the forecast exceeds 100% (measured before credits)
   InstanceType:
     Type: String
     Default: t4g.micro
     AllowedValues: [t4g.micro, t4g.small]
-    Description: サーバーの大きさ。t4g.micro（メモリ1GB）で足ります
+    Description: Server size. t4g.micro (1 GB memory) is enough
   VolumeSizeGiB:
     Type: Number
     Default: 16
     MinValue: 12
     MaxValue: 64
-    Description: ディスクの大きさ（GiB）
+    Description: Disk size in GiB
   UbuntuAmi:
     Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
     Default: /aws/service/canonical/ubuntu/server/24.04/stable/current/arm64/hvm/ebs-gp3/ami-id
-    Description: Ubuntu 24.04（arm64）。ふつうは変えません
+    Description: Ubuntu 24.04 (arm64). Normally leave as is
 
 Resources:
   # 毎日のバックアップの置き場所（スタックを消しても残します）
@@ -124,11 +126,12 @@ Resources:
           Ebs: { VolumeType: gp3, VolumeSize: !Ref VolumeSizeGiB, Encrypted: true, DeleteOnTermination: true }
       Tags:
         - { Key: Name, Value: salon-karte }
+      # 最初の起動のときだけ動きます。git と aws コマンドを入れ、setup-server.sh が使うヒント（ドメインとバックアップ先）を置きます。
       UserData:
         Fn::Base64: !Sub
           - |
             #!/bin/bash
-            # 最初の起動のときだけ動きます。git と aws コマンドを入れ、setup-server.sh が使うヒントを置きます。
+            # first boot only: install git and aws-cli, leave hints for deploy/setup-server.sh
             set -eux
             export DEBIAN_FRONTEND=noninteractive
             apt-get update
@@ -146,7 +149,7 @@ Resources:
       AllocationId: !GetAtt PublicIp.AllocationId
       InstanceId: !Ref Server
 
-  # 予算アラート（無料プランのクレジットが減っていく様子も、実際の金額で見えるように）
+  # 予算アラート（無料プランのクレジットが減っていく様子も、クレジットを引く前の金額で見えるように）
   MonthlyBudget:
     Type: AWS::Budgets::Budget
     Properties:
@@ -162,16 +165,18 @@ Resources:
         - Notification: { NotificationType: FORECASTED, ComparisonOperator: GREATER_THAN, Threshold: 100, ThresholdType: PERCENTAGE }
           Subscribers: [{ SubscriptionType: EMAIL, Address: !Ref AlertEmail }]
 
+# 出力：PublicIpAddress（固定IP。自分のドメインを使うときは A レコードをここに）、
+# AppUrl（ドメインがないときのアドレス）、BackupUri（.env の BACKUP_S3_URI に自動で入る）、Connect（サーバーへの入り方）
 Outputs:
   PublicIpAddress:
-    Description: サーバーの固定IPアドレス（自分のドメインを使うときは、A レコードをここに向けます）
+    Description: Elastic IP of the server (point your domain's A record here)
     Value: !Ref PublicIp
   AppUrl:
-    Description: ドメインがないときに使えるアドレス（sslip.io。HTTPS の証明書も取れます）
+    Description: App URL when you have no domain (sslip.io, HTTPS works)
     Value: !Join ["", ["https://", !Join ["-", !Split [".", !Ref PublicIp]], ".sslip.io"]]
   BackupUri:
-    Description: バックアップの送り先（.env の BACKUP_S3_URI に自動で入ります）
+    Description: Backup destination (filled into BACKUP_S3_URI automatically)
     Value: !Sub "s3://${BackupBucket}/salon-backups"
   Connect:
-    Description: サーバーに入る方法
-    Value: EC2 コンソール → インスタンス → salon-karte → 接続 → セッションマネージャー → 接続
+    Description: How to open a shell on the server
+    Value: "EC2 console > Instances > salon-karte > Connect > Session Manager > Connect"
