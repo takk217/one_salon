@@ -2,7 +2,7 @@
 //
 //   npm run seed                       … お試しデータを入れる（もう入っているものは、そのまま）
 //   npm run seed -- --clear            … お試しデータだけを消す（自分で入れた記録は残ります）
-//   npm run seed -- --email 自分のアドレス … お店が複数あるとき、入れる先のお店をオーナーのアドレスで選ぶ
+//   npm run seed -- --email 自分のアドレス … お店が複数あるとき、入れる先のお店をオーナーのアドレスで選ぶ（その人が最後に開いたお店）
 //
 // 入るもの：お店の基本情報（T0・空の項目だけ）、お客様のカルテ 14件、スタッフの記録 2人、
 // スタッフのアカウント 2件（@example.com。メールは届かないアドレスです）。
@@ -29,11 +29,11 @@ const db = new Database(file);
 db.pragma("journal_mode = WAL");
 db.pragma("foreign_keys = ON");
 db.pragma("busy_timeout = 5000");
-if (Number(db.pragma("user_version", { simple: true })) < 2) fail("データベースが古い形のままです。先に npm run dev でアプリを一度起動してください。");
+if (Number(db.pragma("user_version", { simple: true })) < 4) fail("データベースが古い形のままです。先に npm run dev でアプリを一度起動してください。");
 
 /* ---------- 入れる先のお店 ---------- */
 const salon = pickSalon();
-const owner = db.prepare("SELECT id, email FROM users WHERE salon_id = ? AND role = 'owner' ORDER BY created_at LIMIT 1").get(salon.id);
+const owner = db.prepare("SELECT u.id, u.email FROM memberships m JOIN users u ON u.id = m.user_id WHERE m.salon_id = ? AND m.role = 'owner' ORDER BY m.created_at LIMIT 1").get(salon.id);
 
 if (clear) {
   const r = db.transaction(() => ({
@@ -214,7 +214,12 @@ db.transaction(() => {
   });
 
   const insUser = db.prepare("INSERT OR IGNORE INTO users (id, salon_id, email, role, created_at) VALUES (?, ?, ?, 'staff', ?)");
-  for (const u of MEMBERS) count.users += insUser.run(u.id, salon.id, u.email, now).changes;
+  const insMember = db.prepare("INSERT OR IGNORE INTO memberships (user_id, salon_id, role, created_at) VALUES (?, ?, 'staff', ?)");
+  for (const u of MEMBERS) {
+    const added = insUser.run(u.id, salon.id, u.email, now).changes;
+    count.users += added;
+    if (added) insMember.run(u.id, salon.id, now);
+  }
 })();
 
 console.log(`お試しデータを入れました（${label(salon)}）`);
@@ -228,7 +233,7 @@ console.log("画面を開き直すと表示されます。");
 /* ---------- 小道具 ---------- */
 function pickSalon() {
   if (emailArg) {
-    const r = db.prepare("SELECT s.id, s.name FROM users u JOIN salons s ON s.id = u.salon_id WHERE u.email = ?").get(emailArg);
+    const r = db.prepare("SELECT s.id, s.name FROM users u JOIN salons s ON s.id = u.salon_id WHERE u.email = ?").get(emailArg); // 最後に開いたお店
     if (!r) fail(`${emailArg} のアカウントが見つかりません。`);
     return r;
   }
@@ -236,7 +241,7 @@ function pickSalon() {
   if (!salons.length) fail("まだお店がありません。先に npm run dev でアプリを起動して、一度ログインしてください。");
   if (salons.length === 1) return salons[0];
   const lines = salons.map(s => {
-    const o = db.prepare("SELECT email FROM users WHERE salon_id = ? AND role = 'owner' ORDER BY created_at LIMIT 1").get(s.id);
+    const o = db.prepare("SELECT u.email FROM memberships m JOIN users u ON u.id = m.user_id WHERE m.salon_id = ? AND m.role = 'owner' ORDER BY m.created_at LIMIT 1").get(s.id);
     return `  ${s.name || "（店名なし）"} … npm run seed -- --email ${o ? o.email : "（オーナーなし）"}`;
   });
   fail(`お店が${salons.length}つあります。入れる先を、オーナーのメールアドレスで選んでください。\n${lines.join("\n")}`);

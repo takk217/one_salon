@@ -1,4 +1,4 @@
-import { requireUser } from "@/lib/auth";
+import { mySalons, requireUser } from "@/lib/auth";
 import { aiStatus } from "@/lib/claude";
 import { APP_VERSION } from "@/lib/config";
 import { getDb } from "@/lib/db";
@@ -9,6 +9,7 @@ export const GET = handle(async () => {
   return json({
     user: { id: u.id, email: u.email, name: u.name, role: u.role, isOperator: u.isOperator },
     salon: { id: u.salonId, name: u.salonName },
+    salons: mySalons(u.id),
     ai: aiStatus(),
     version: APP_VERSION
   });

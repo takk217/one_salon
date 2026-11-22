@@ -8,13 +8,17 @@ import type { SessionUser } from "./auth";
  *   staff    : スタッフの評価の記録とまとめ（管理者用）      … オーナーだけ
  *   t0       : T0 お店の基本情報（id は main）              … 全員が読み、オーナーが書く
  *   settings : 投稿画像の設定（id は me＝本人）             … 本人だけ
+ *   booking  : 予約台帳（1件＝1予約。data.date で日付をしぼれる） … 全員が読み書き
+ *   hours    : 営業時間と空き枠の出し方（id は main）       … 全員が読み、オーナーが書く
  */
 type Access = "any" | "owner" | "self";
-const KINDS: Record<string, { list: boolean; read: Access; write: Access; fixedId?: string }> = {
+const KINDS: Record<string, { list: boolean; read: Access; write: Access; fixedId?: string; max?: number; byDate?: boolean }> = {
   customer: { list: true, read: "any", write: "any" },
   staff: { list: true, read: "owner", write: "owner" },
   t0: { list: false, read: "any", write: "owner", fixedId: "main" },
-  settings: { list: false, read: "self", write: "self" }
+  settings: { list: false, read: "self", write: "self" },
+  booking: { list: true, read: "any", write: "any", max: 50000, byDate: true },
+  hours: { list: false, read: "any", write: "owner", fixedId: "main" }
 };
 const MAX_DOC_BYTES = 256 * 1024;
 const MAX_DOCS_PER_KIND = 5000;
@@ -39,13 +43,19 @@ function resolveId(u: SessionUser, kind: string, id: string) {
   return id;
 }
 
-export function listDocs(u: SessionUser, kind: string) {
+/** from（YYYY-MM-DD）を渡すと、日付のある種類（予約）はその日以降だけを返します。 */
+export function listDocs(u: SessionUser, kind: string, from?: string | null) {
   const k = kindOf(kind);
   if (!k.list) throw new HttpError(404, "not_found");
   if (!allowed(u, k.read)) throw new HttpError(403, "forbidden", "この画面はオーナーだけが見られます。");
-  const rows = getDb()
-    .prepare("SELECT id, data, updated_at FROM docs WHERE salon_id = ? AND kind = ? ORDER BY updated_at")
-    .all(u.salonId, kind) as { id: string; data: string; updated_at: number }[];
+  const since = k.byDate && from && /^\d{4}-\d{2}-\d{2}$/.test(from) ? from : null;
+  const rows = (since
+    ? getDb()
+        .prepare("SELECT id, data, updated_at FROM docs WHERE salon_id = ? AND kind = ? AND json_extract(data, '$.date') >= ? ORDER BY updated_at")
+        .all(u.salonId, kind, since)
+    : getDb()
+        .prepare("SELECT id, data, updated_at FROM docs WHERE salon_id = ? AND kind = ? ORDER BY updated_at")
+        .all(u.salonId, kind)) as { id: string; data: string; updated_at: number }[];
   return rows.map(r => ({ id: r.id, data: JSON.parse(r.data), updatedAt: r.updated_at }));
 }
 
@@ -72,7 +82,7 @@ export function putDoc(u: SessionUser, kind: string, id: string, data: Record<st
   const exists = db.prepare("SELECT 1 FROM docs WHERE salon_id = ? AND kind = ? AND id = ?").get(u.salonId, kind, realId);
   if (!exists) {
     const n = (db.prepare("SELECT COUNT(*) AS n FROM docs WHERE salon_id = ? AND kind = ?").get(u.salonId, kind) as { n: number }).n;
-    if (n >= MAX_DOCS_PER_KIND) throw new HttpError(413, "quota_exceeded", "保存できる件数の上限に達しました。");
+    if (n >= (k.max ?? MAX_DOCS_PER_KIND)) throw new HttpError(413, "quota_exceeded", "保存できる件数の上限に達しました。");
   }
   const t = Date.now();
   db.prepare(

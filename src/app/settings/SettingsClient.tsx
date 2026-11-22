@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState, type FormEvent } from "react";
 
 type Member = { id: string; email: string; name: string; role: "owner" | "staff"; createdAt: number; lastLoginAt: number | null };
 const ROLE_LABEL = { owner: "オーナー", staff: "スタッフ" } as const;
+type Salon = { id: string; name: string; role: "owner" | "staff" };
 
 async function call(method: string, url: string, body?: unknown) {
   const res = await fetch(url, {
@@ -26,8 +27,39 @@ const fmt = (t: number | null) => {
   return `最終ログイン ${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 };
 
-export default function SettingsClient({ email, name, role, salonName, isOperator }: { email: string; name: string; role: "owner" | "staff"; salonName: string; isOperator: boolean }) {
+export default function SettingsClient({ email, name, role, salonId, salonName, salons, isOperator }: {
+  email: string; name: string; role: "owner" | "staff"; salonId: string; salonName: string; salons: Salon[]; isOperator: boolean;
+}) {
   const owner = role === "owner";
+  const ownsAny = salons.some(s => s.role === "owner");
+  const [shopName, setShopName] = useState("");
+  const [shopBusy, setShopBusy] = useState(false);
+  const [shopErr, setShopErr] = useState("");
+
+  async function openSalon(id: string) {
+    setShopErr("");
+    setShopBusy(true);
+    try {
+      await call("POST", "/api/salons/switch", { salonId: id });
+      location.href = "/";
+    } catch (e) {
+      setShopErr((e as Error).message);
+      setShopBusy(false);
+    }
+  }
+  async function addShop(e: FormEvent) {
+    e.preventDefault();
+    setShopErr("");
+    if (!shopName.trim()) return setShopErr("店名を入れてください。");
+    setShopBusy(true);
+    try {
+      await call("POST", "/api/salons", { name: shopName });
+      location.href = "/";
+    } catch (e2) {
+      setShopErr((e2 as Error).message);
+      setShopBusy(false);
+    }
+  }
   const [members, setMembers] = useState<Member[]>([]);
   const [me, setMe] = useState("");
   const [newEmail, setNewEmail] = useState("");
@@ -123,7 +155,6 @@ export default function SettingsClient({ email, name, role, salonName, isOperato
         <h2 className="h3" style={{ margin: 0 }}>アカウント</h2>
         <p style={{ margin: 0, overflowWrap: "anywhere" }}>{savedName || email}<span className={`pill ${owner ? "late" : "later"}`} style={{ marginLeft: 8 }}>{ROLE_LABEL[role]}</span></p>
         {savedName && <p className="hint" style={{ margin: 0, overflowWrap: "anywhere" }}>ログイン用メール：{email}</p>}
-        {salonName && <p className="hint" style={{ margin: 0 }}>お店：{salonName}</p>}
         <form className="stack" onSubmit={saveName} noValidate>
           <div className="field">
             <label htmlFor="my-name">ユーザー名（画面の上に表示されます）</label>
@@ -138,10 +169,38 @@ export default function SettingsClient({ email, name, role, salonName, isOperato
         <div><button className="btn" type="button" onClick={logout}>ログアウト</button></div>
       </section>
 
+      <section className="card stack">
+        <h2 className="h3" style={{ margin: 0 }}>お店</h2>
+        <ul className="cl">
+          {salons.map(s => (
+            <li key={s.id} className="member">
+              <div style={{ minWidth: 0 }}>
+                <div className="cn" style={{ fontWeight: 700, overflowWrap: "anywhere" }}>{s.name || "（店名未設定）"}{s.id === salonId ? "（いま開いているお店）" : ""}</div>
+              </div>
+              <span className={`pill ${s.role === "owner" ? "late" : "later"}`}>{ROLE_LABEL[s.role]}</span>
+              {s.id !== salonId && <button className="btn ghost sm" type="button" disabled={shopBusy} onClick={() => openSalon(s.id)}>開く</button>}
+            </li>
+          ))}
+        </ul>
+        {ownsAny && (
+          <form className="stack" onSubmit={addShop} noValidate>
+            <div className="frow">
+              <div className="field grow">
+                <label htmlFor="new-shop">お店を追加</label>
+                <input id="new-shop" type="text" maxLength={60} value={shopName} onChange={e => setShopName(e.target.value)} placeholder="例：nail salon Lune 2号店" />
+              </div>
+            </div>
+            <p className="hint" style={{ margin: 0 }}>お店ごとに、カルテ・予約台帳・お店の基本情報・メンバーが分かれます。追加すると、そのお店が開きます。店名はテンプレートのT0でも直せます。</p>
+            <div><button className="btn" type="submit" disabled={shopBusy}>{shopBusy ? "追加しています…" : "追加する"}</button></div>
+          </form>
+        )}
+        {shopErr && <p className="err" role="alert">{shopErr}</p>}
+      </section>
+
       {owner && (
         <section className="card stack">
-          <h2 className="h3" style={{ margin: 0 }}>メンバー</h2>
-          <p className="hint" style={{ margin: 0 }}>招待した人だけがログインできます。スタッフには、スタッフの評価の画面は表示されません。</p>
+          <h2 className="h3" style={{ margin: 0 }}>メンバー（{salonName || "このお店"}）</h2>
+          <p className="hint" style={{ margin: 0 }}>招待した人だけがログインできます。招待はお店ごとです（同じ人を複数のお店に招待できます）。スタッフには、スタッフの評価の画面は表示されません。</p>
           <ul className="cl">
             {members.map(m => (
               <li key={m.id} className="member">
@@ -153,7 +212,7 @@ export default function SettingsClient({ email, name, role, salonName, isOperato
                 <span className={`pill ${m.role === "owner" ? "late" : "later"}`}>{ROLE_LABEL[m.role]}</span>
                 {m.id !== me && (
                   <button className="btn ghost sm danger" type="button" onClick={() => remove(m.id)}>
-                    {armed === m.id ? "もう一度押すと削除" : "削除"}
+                    {armed === m.id ? "もう一度押すと外す" : "このお店から外す"}
                   </button>
                 )}
               </li>
