@@ -3,14 +3,21 @@
   "version": "0.1.0",
   "private": true,
   "description": "サロン投稿・カルテ帳（PWA版）",
+  "homepage": "https://github.com/takk217/one_salon#readme",
+  "bugs": {
+    "url": "https://github.com/takk217/one_salon/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/takk217/one_salon.git"
+  },
+  "license": "ISC",
+  "author": "takenori_ito",
   "scripts": {
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
     "typecheck": "tsc --noEmit"
-  },
-  "engines": {
-    "node": ">=20.9.0"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "1.6.0",
@@ -27,5 +34,8 @@
     "@types/react": "19.3.0",
     "@types/react-dom": "19.3.0",
     "typescript": "6.0.3"
+  },
+  "engines": {
+    "node": ">=20.9.0"
   }
 }
