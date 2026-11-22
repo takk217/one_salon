@@ -8,7 +8,7 @@ import path from "node:path";
  * あとで Postgres などに移すときは、このファイルと src/lib/docs.ts を差し替えます。
  */
 
-const SCHEMA_VERSION = 2;
+const SCHEMA_VERSION = 3;
 
 const MIGRATIONS: Record<number, string> = {
   1: `
@@ -100,6 +100,10 @@ const MIGRATIONS: Record<number, string> = {
       user_id TEXT
     );
     CREATE INDEX events_at ON events(at);
+  `,
+  // 3: ユーザー名（画面の上に出す呼び名）
+  3: `
+    ALTER TABLE users ADD COLUMN name TEXT NOT NULL DEFAULT '';
   `
 };
 

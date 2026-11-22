@@ -2308,7 +2308,7 @@ function updateModeBar() {
   const owner = me.user.role === "owner";
   $("#role-pill").textContent = owner ? "オーナー" : "スタッフ";
   $("#role-pill").className = "pill " + (owner ? "late" : "later");
-  $("#user-text").textContent = me.user.email + (me.ai.mock ? "（AIはテスト用の文章を返す設定です）" : me.ai.enabled ? "" : "（AIは未設定です）");
+  $("#user-text").textContent = (me.user.name || me.user.email) + (me.ai.mock ? "（AIはテスト用の文章を返す設定です）" : me.ai.enabled ? "" : "（AIは未設定です）");
   $("#tab-staff").hidden = !owner;
 }
 function startApp() {

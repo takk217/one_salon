@@ -6,7 +6,7 @@ import { sendMail } from "@/lib/mail";
 export const GET = handle(async () => {
   const u = await requireOwner();
   const users = getDb()
-    .prepare("SELECT id, email, role, created_at AS createdAt, last_login_at AS lastLoginAt FROM users WHERE salon_id = ? ORDER BY created_at")
+    .prepare("SELECT id, email, name, role, created_at AS createdAt, last_login_at AS lastLoginAt FROM users WHERE salon_id = ? ORDER BY created_at")
     .all(u.salonId);
   return json({ users, me: u.id });
 });

@@ -17,7 +17,7 @@ const CODE_MINUTES = 10;
 const MAX_ATTEMPTS = 5;
 
 export type Role = "owner" | "staff";
-export type SessionUser = { id: string; email: string; role: Role; salonId: string; salonName: string; isOperator: boolean };
+export type SessionUser = { id: string; email: string; name: string; role: Role; salonId: string; salonName: string; isOperator: boolean };
 
 export const newId = (bytes = 16) => crypto.randomBytes(bytes).toString("base64url");
 const sha256 = (s: string) => crypto.createHash("sha256").update(s).digest("hex");
@@ -139,7 +139,7 @@ export async function getSessionUser(): Promise<SessionUser | null> {
   if (!token) return null;
   const row = getDb()
     .prepare(
-      `SELECT u.id, u.email, u.role, u.salon_id AS salonId, s.name AS salonName
+      `SELECT u.id, u.email, u.name, u.role, u.salon_id AS salonId, s.name AS salonName
          FROM sessions x JOIN users u ON u.id = x.user_id JOIN salons s ON s.id = u.salon_id
         WHERE x.id_hash = ? AND x.expires_at > ?`
     )

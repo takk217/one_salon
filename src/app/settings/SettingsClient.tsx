@@ -1,7 +1,7 @@
 "use client";
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 
-type Member = { id: string; email: string; role: "owner" | "staff"; createdAt: number; lastLoginAt: number | null };
+type Member = { id: string; email: string; name: string; role: "owner" | "staff"; createdAt: number; lastLoginAt: number | null };
 const ROLE_LABEL = { owner: "オーナー", staff: "スタッフ" } as const;
 
 async function call(method: string, url: string, body?: unknown) {
@@ -26,7 +26,7 @@ const fmt = (t: number | null) => {
   return `最終ログイン ${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 };
 
-export default function SettingsClient({ email, role, salonName, isOperator }: { email: string; role: "owner" | "staff"; salonName: string; isOperator: boolean }) {
+export default function SettingsClient({ email, name, role, salonName, isOperator }: { email: string; name: string; role: "owner" | "staff"; salonName: string; isOperator: boolean }) {
   const owner = role === "owner";
   const [members, setMembers] = useState<Member[]>([]);
   const [me, setMe] = useState("");
@@ -37,6 +37,27 @@ export default function SettingsClient({ email, role, salonName, isOperator }: {
   const [note, setNote] = useState("");
   const [invite, setInvite] = useState("");
   const [armed, setArmed] = useState("");
+  const [myName, setMyName] = useState(name);
+  const [savedName, setSavedName] = useState(name);
+  const [nameBusy, setNameBusy] = useState(false);
+  const [nameErr, setNameErr] = useState("");
+  const [nameNote, setNameNote] = useState("");
+
+  async function saveName(e: FormEvent) {
+    e.preventDefault();
+    setNameErr(""); setNameNote("");
+    setNameBusy(true);
+    try {
+      const d = await call("PATCH", "/api/me", { name: myName });
+      setMyName(String(d.name)); setSavedName(String(d.name));
+      setNameNote(d.name ? "ユーザー名を保存しました。" : "ユーザー名を消しました。メールアドレスが表示されます。");
+      await load();
+    } catch (e2) {
+      setNameErr((e2 as Error).message);
+    } finally {
+      setNameBusy(false);
+    }
+  }
 
   const load = useCallback(async () => {
     if (!owner) return;
@@ -100,8 +121,20 @@ export default function SettingsClient({ email, role, salonName, isOperator }: {
 
       <section className="card stack">
         <h2 className="h3" style={{ margin: 0 }}>アカウント</h2>
-        <p style={{ margin: 0 }}>{email}<span className={`pill ${owner ? "late" : "later"}`} style={{ marginLeft: 8 }}>{ROLE_LABEL[role]}</span></p>
+        <p style={{ margin: 0, overflowWrap: "anywhere" }}>{savedName || email}<span className={`pill ${owner ? "late" : "later"}`} style={{ marginLeft: 8 }}>{ROLE_LABEL[role]}</span></p>
+        {savedName && <p className="hint" style={{ margin: 0, overflowWrap: "anywhere" }}>ログイン用メール：{email}</p>}
         {salonName && <p className="hint" style={{ margin: 0 }}>お店：{salonName}</p>}
+        <form className="stack" onSubmit={saveName} noValidate>
+          <div className="field">
+            <label htmlFor="my-name">ユーザー名（画面の上に表示されます）</label>
+            <input id="my-name" type="text" maxLength={30} autoComplete="nickname" value={myName} onChange={e => setMyName(e.target.value)} placeholder="例：いとう" />
+          </div>
+          {nameErr && <p className="err" role="alert">{nameErr}</p>}
+          <div className="row" style={{ marginTop: 0 }}>
+            <button className="btn primary" type="submit" disabled={nameBusy || myName.trim() === savedName}>{nameBusy ? "保存しています…" : "保存"}</button>
+            <span className="hint" role="status" style={{ margin: 0 }}>{nameNote}</span>
+          </div>
+        </form>
         <div><button className="btn" type="button" onClick={logout}>ログアウト</button></div>
       </section>
 
@@ -113,7 +146,8 @@ export default function SettingsClient({ email, role, salonName, isOperator }: {
             {members.map(m => (
               <li key={m.id} className="member">
                 <div style={{ minWidth: 0 }}>
-                  <div className="cn" style={{ fontWeight: 700, overflowWrap: "anywhere" }}>{m.email}{m.id === me ? "（自分）" : ""}</div>
+                  <div className="cn" style={{ fontWeight: 700, overflowWrap: "anywhere" }}>{m.name || m.email}{m.id === me ? "（自分）" : ""}</div>
+                  {m.name && <div className="cs hint" style={{ margin: 0, overflowWrap: "anywhere" }}>{m.email}</div>}
                   <div className="cs hint" style={{ margin: 0 }}>{fmt(m.lastLoginAt)}</div>
                 </div>
                 <span className={`pill ${m.role === "owner" ? "late" : "later"}`}>{ROLE_LABEL[m.role]}</span>

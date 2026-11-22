@@ -12,7 +12,7 @@ export default async function SettingsPage() {
   if (!u) redirect("/login");
   return (
     <>
-      <SettingsClient email={u.email} role={u.role} salonName={u.salonName} isOperator={u.isOperator} />
+      <SettingsClient email={u.email} name={u.name} role={u.role} salonName={u.salonName} isOperator={u.isOperator} />
       <HelpWidget email={u.email} aiEnabled={aiStatus().enabled} version={APP_VERSION} />
     </>
   );
