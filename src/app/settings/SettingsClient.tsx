@@ -47,6 +47,21 @@ export default function SettingsClient({ email, name, role, salonId, salonName, 
       setShopBusy(false);
     }
   }
+  const [delId, setDelId] = useState("");
+  const [delText, setDelText] = useState("");
+  const canDelete = salons.length > 1;
+  async function deleteShop(e: FormEvent, s: Salon) {
+    e.preventDefault();
+    setShopErr("");
+    setShopBusy(true);
+    try {
+      await call("DELETE", `/api/salons/${s.id}`, { confirm: delText });
+      location.href = s.id === salonId ? "/" : "/settings";
+    } catch (e2) {
+      setShopErr((e2 as Error).message);
+      setShopBusy(false);
+    }
+  }
   async function addShop(e: FormEvent) {
     e.preventDefault();
     setShopErr("");
@@ -178,10 +193,29 @@ export default function SettingsClient({ email, name, role, salonId, salonName, 
                 <div className="cn" style={{ fontWeight: 700, overflowWrap: "anywhere" }}>{s.name || "（店名未設定）"}{s.id === salonId ? "（いま開いているお店）" : ""}</div>
               </div>
               <span className={`pill ${s.role === "owner" ? "late" : "later"}`}>{ROLE_LABEL[s.role]}</span>
-              {s.id !== salonId && <button className="btn ghost sm" type="button" disabled={shopBusy} onClick={() => openSalon(s.id)}>開く</button>}
+              <div className="row" style={{ margin: 0, gap: 6, justifyContent: "flex-end" }}>
+                {s.id !== salonId && <button className="btn ghost sm" type="button" disabled={shopBusy} onClick={() => openSalon(s.id)}>開く</button>}
+                {canDelete && s.role === "owner" && delId !== s.id && (
+                  <button className="btn ghost sm danger" type="button" disabled={shopBusy} onClick={() => { setDelId(s.id); setDelText(""); setShopErr(""); }}>削除</button>
+                )}
+              </div>
+              {delId === s.id && (
+                <form className="stack" style={{ gridColumn: "1 / -1" }} onSubmit={e => deleteShop(e, s)} noValidate>
+                  <p className="err" style={{ margin: 0 }}>このお店のカルテ・予約台帳・お店の基本情報・スタッフの記録がすべて消え、元に戻せません。ほかのお店に入っていないメンバーはログインできなくなります。</p>
+                  <div className="field">
+                    <label htmlFor={`del-${s.id}`}>{s.name ? `確認のため店名「${s.name}」を入れてください` : "確認のため「削除」と入れてください"}</label>
+                    <input id={`del-${s.id}`} type="text" autoComplete="off" value={delText} onChange={e => setDelText(e.target.value)} />
+                  </div>
+                  <div className="row" style={{ marginTop: 0 }}>
+                    <button className="btn danger" type="submit" disabled={shopBusy || delText.trim() !== (s.name || "削除")}>{shopBusy ? "削除しています…" : "このお店を削除する"}</button>
+                    <button className="btn ghost" type="button" disabled={shopBusy} onClick={() => { setDelId(""); setDelText(""); }}>やめる</button>
+                  </div>
+                </form>
+              )}
             </li>
           ))}
         </ul>
+        {!canDelete && ownsAny && <p className="hint" style={{ margin: 0 }}>お店が1つだけのときは削除できません。</p>}
         {ownsAny && (
           <form className="stack" onSubmit={addShop} noValidate>
             <div className="frow">

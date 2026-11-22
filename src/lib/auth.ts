@@ -222,6 +222,39 @@ export function addSalon(u: SessionUser, name: string) {
   return salonId;
 }
 
+/**
+ * お店を消します（そのお店のオーナーだけ）。カルテ・予約台帳などのデータもいっしょに消えます。
+ * 自分が入っているお店が最後の1つなら消せません（ログインできなくなるため）。
+ * ほかのメンバーは、ほかのお店に入っていればそちらに移り、どこにも入っていなければアカウントごと消えます。
+ */
+export function deleteSalon(u: SessionUser, salonId: string) {
+  const db = getDb();
+  const mine = db.prepare("SELECT role FROM memberships WHERE user_id = ? AND salon_id = ?").get(u.id, salonId) as { role: Role } | undefined;
+  if (!mine) throw new HttpError(404, "not_found", "このお店には入っていません。");
+  if (mine.role !== "owner") throw new HttpError(403, "forbidden", "お店を消せるのは、そのお店のオーナーだけです。");
+  const others = db.prepare("SELECT salon_id FROM memberships WHERE user_id = ? AND salon_id <> ? ORDER BY created_at LIMIT 1").get(u.id, salonId) as { salon_id: string } | undefined;
+  if (!others) throw new HttpError(400, "last_salon", "最後の1店は消せません。先にほかのお店を追加してください。");
+  let removedUsers = 0;
+  db.transaction(() => {
+    const members = db.prepare("SELECT user_id FROM memberships WHERE salon_id = ?").all(salonId) as { user_id: string }[];
+    const nextOf = db.prepare("SELECT salon_id FROM memberships WHERE user_id = ? AND salon_id <> ? ORDER BY created_at LIMIT 1");
+    for (const { user_id } of members) {
+      const next = nextOf.get(user_id, salonId) as { salon_id: string } | undefined;
+      if (next) {
+        // users.salon_id は salons を ON DELETE CASCADE で指しているので、先に付け替えます（消えないように）。
+        db.prepare("UPDATE users SET salon_id = ? WHERE id = ? AND salon_id = ?").run(next.salon_id, user_id, salonId);
+      } else {
+        db.prepare("DELETE FROM users WHERE id = ?").run(user_id);
+        removedUsers++;
+      }
+    }
+    db.prepare("UPDATE sessions SET salon_id = NULL WHERE salon_id = ?").run(salonId);
+    db.prepare("DELETE FROM salons WHERE id = ?").run(salonId);
+  })();
+  if (u.salonId === salonId) switchSalon(u, others.salon_id);
+  return { removedUsers };
+}
+
 /** お店に人を入れます。まだいない人はアカウントを作ります。もうそのお店に入っていれば 409。 */
 export function addMember(salonId: string, email: string, role: Role) {
   const db = getDb();
