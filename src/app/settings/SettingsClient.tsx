@@ -169,7 +169,6 @@ export default function SettingsClient({ email, name, role, salonId, salonName, 
       <section className="card stack">
         <h2 className="h3" style={{ margin: 0 }}>アカウント</h2>
         <p style={{ margin: 0, overflowWrap: "anywhere" }}>{savedName || email}<span className={`pill ${owner ? "late" : "later"}`} style={{ marginLeft: 8 }}>{ROLE_LABEL[role]}</span></p>
-        {savedName && <p className="hint" style={{ margin: 0, overflowWrap: "anywhere" }}>ログイン用メール：{email}</p>}
         <form className="stack" onSubmit={saveName} noValidate>
           <div className="field">
             <label htmlFor="my-name">ユーザー名（画面の上に表示されます）</label>
