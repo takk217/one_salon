@@ -1,0 +1,45 @@
+# 本番の動かし方（Lightsail などの Linux サーバー1台）
+#   docker compose up -d --build
+# - app   : アプリ本体。落ちたら Docker が自動で立ち上げ直します（restart: unless-stopped）
+# - caddy : HTTPS の入口。証明書（Let's Encrypt）を自動で取って更新します
+# データは ./data（SQLite と毎日のバックアップ）に残ります。
+
+services:
+  app:
+    build: .
+    image: salon-karte:latest
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      DATABASE_PATH: /app/data/salon.db
+      NODE_ENV: production
+    volumes:
+      - ./data:/app/data
+    ports:
+      # 見張り役（deploy/watchdog.sh）がサーバーの中から確かめるためだけに開けています。外からは開けません
+      - "127.0.0.1:3000:3000"
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "5" }
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    depends_on: [app]
+    environment:
+      DOMAIN: ${DOMAIN:?.env に DOMAIN を入れてください}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+
+volumes:
+  caddy_data:
+  caddy_config:

@@ -1,0 +1,12 @@
+# HTTPS の入口。DOMAIN は .env に書いたもの（例：karte.example.com）
+{$DOMAIN} {
+	encode zstd gzip
+	reverse_proxy app:3000 {
+		# アプリが立ち上がり直している数秒は、少し待ってからつなぎます
+		lb_try_duration 10s
+	}
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		-Server
+	}
+}
