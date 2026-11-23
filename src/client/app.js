@@ -1248,7 +1248,7 @@ ${c.img ? "- 添付の写真は、実際に施術したネイルです。写真�
 - 空き枠は上に書いた枠だけを案内する
 - まだ予約が確定していないことがわかる書き方にし、「ご希望の枠をお知らせください」で締める
 - 150字以内で、LINEで読みやすいように改行する` },
-  { id: "T7", cat: "B", name: "来店前のご案内", desc: "持ち物・遅刻・場所をまとめる",
+  { id: "T7", cat: "B", name: "来店前のご案内", desc: "持ち物・遅刻・場所をまとめる", fromBooking: true,
     fields: [F("when", "日時・メニュー", "例：11/22(土) 16:00 ワンカラー"), F("ask", "お願い", "例：他店のジェルをオフする場合は事前に連絡、爪は伸ばしたままで来店", "area"), F("late", "遅刻した場合", "例：15分以上の遅刻はメニュー変更の場合あり"), F("cancel", "キャンセル規定", "例：前日50%、当日100%"), F("place", "場所の案内", "例：〇〇ビル3階。1階のインターホンで部屋番号を押す")],
     req: ["when"], check: "遅刻やキャンセルの扱いが、店の規定どおりか。",
     build: g => `上のサロン基本情報をもとに、予約が確定したお客様へ送る来店前のご案内を作ってください。
@@ -1551,9 +1551,25 @@ function renderTplMain() {
       h("span", { class: "hint", style: "margin:2px 0 0", text: "お名前はAIに送りません。施術内容・話題・周期だけを入れます。" })));
   }
   if (t.fromSlots) {
+    const bb = h("button", { class: "btn sm", type: "button" }, "予約台帳から空き枠を入れる（今日から7日分）");
+    bb.addEventListener("click", () => { const s = ledgerSlotsText(7); if (s) { v.slots = s; renderTplMain(); } else bb.textContent = BK.loaded ? "7日以内に空き枠がありません" : "予約台帳を読み込み中です"; });
     const b = h("button", { class: "btn ghost sm", type: "button" }, "投稿画像の予約表から空き枠を入れる");
     b.addEventListener("click", () => { const s = slotsText(); if (s) { v.slots = s; renderTplMain(); } else b.textContent = "予約表に空き時間がありません"; });
-    form.append(h("div", null, b));
+    form.append(h("div", { class: "row", style: "margin-top:0" }, bb, b));
+  }
+  if (t.fromBooking) {
+    const t0 = todayStr(), up = BK.list.filter(b => b.date >= t0).sort((a, b) => (a.date + a.start).localeCompare(b.date + b.start)).slice(0, 40);
+    if (up.length) {
+      const sel = h("select", { id: "tpl-bk" }, h("option", { value: "" }, "選ぶと、日時・メニューが入ります"), ...up.map(b => h("option", { value: b.id }, `${mdw(b.date)} ${b.start} ${b.name}${b.menu ? " " + b.menu : ""}`)));
+      sel.addEventListener("change", () => {
+        const b = BK.list.find(x => x.id === sel.value);
+        if (!b) return;
+        v.when = `${mdw(b.date)} ${b.start}${b.menu ? " " + b.menu : ""}`;
+        renderTplMain();
+      });
+      form.append(h("div", { class: "field" }, h("label", { for: "tpl-bk", text: "予約台帳から入れる" }), sel,
+        h("span", { class: "hint", style: "margin:2px 0 0", text: "お名前はAIに送りません。日時とメニューだけを入れます。" })));
+    }
   }
   for (const f of t.fields) {
     if (f.show && !f.show(v)) continue;
@@ -1643,8 +1659,8 @@ function initTpl() {
 /* ---------- 画面の切り替え ---------- */
 function route() {
   const hs = location.hash.slice(1);
-  const v = ["post", "karte", "tpl"].includes(hs) || (hs === "staff" && S.role === "admin") ? hs : "home";
-  for (const k of ["home", "post", "karte", "tpl", "staff"]) {
+  const v = ["book", "post", "karte", "tpl"].includes(hs) || (hs === "staff" && S.role === "admin") ? hs : "home";
+  for (const k of ["home", "book", "post", "karte", "tpl", "staff"]) {
     $("#view-" + k).hidden = v !== k;
     $("#tab-" + k).setAttribute("aria-current", v === k ? "page" : "false");
   }
@@ -2052,6 +2068,7 @@ function refreshStaffOptions() {
   fillStaffSelect($("#p-staff"), P.staff, "指定なし（お店全体）");
   fillStaffSelect($("#v-staff"), $("#v-staff").value, "未設定");
   fillStaffSelect($("#cust-filter"), $("#cust-filter").value, "担当者：すべて");
+  fillStaffSelect($("#bk-staff"), $("#bk-staff").value, "指定なし");
   const cs = $("#c-staff");
   if (cs) fillStaffSelect(cs, cs.value, "未設定");
 }
@@ -2073,11 +2090,320 @@ function initAssign() {
   $("#cust-filter").addEventListener("change", renderList);
 }
 
+/* ========== 予約台帳 ========== */
+// 予約は1件ずつ保存します（kind: booking）。営業時間は hours/main（オーナーが変更）。
+// ホットペッパーを使うお店では SALON BOARD が元で、ここはそれを写した台帳です。
+const BK_SRC = ["LINE", "ホットペッパー", "電話", "Instagram", "店頭", "その他"];
+const BK_DURS = [30, 45, 60, 75, 90, 105, 120, 150, 180, 210, 240];
+const BK_GAPS = [0, 10, 15, 20, 30];
+const BK_LOOKBACK = 91; // 何日前の予約まで読み込むか
+const BK = { list: [], col: null, hoursRef: null, hours: null, hoursSaved: false, from: todayStr(), loadFrom: addDays(todayStr(), -BK_LOOKBACK), loaded: false, edit: null, armed: "" };
+const toMin = s => { const m = /^(\d{1,2}):(\d{2})$/.exec(s || ""); return m ? +m[1] * 60 + +m[2] : null; };
+const fromMin = n => `${pad(Math.floor(n / 60))}:${pad(n % 60)}`;
+const durLabel = n => (n < 60 ? `${n}分` : `${Math.floor(n / 60)}時間${n % 60 ? `${n % 60}分` : ""}`);
+const bkEnd = b => toMin(b.start) + (b.dur || 0);
+
+function defaultHours() {
+  // T0 の営業時間（例：10:00-19:00）が書いてあれば、それを初めの値にします
+  const m = /(\d{1,2})[:：](\d{2})\s*[-〜~～ー]\s*(\d{1,2})[:：](\d{2})/.exec(normalize(String(TP.t0.hours || "")));
+  const open = m ? `${pad(+m[1])}:${m[2]}` : "10:00", close = m ? `${pad(+m[3])}:${m[4]}` : "19:00";
+  return { week: WD.map(() => ({ open, close, off: false })), slotDur: 90, gap: 0, seats: 1 };
+}
+function cleanHours(o) {
+  const d = defaultHours(), src = o || {};
+  const week = WD.map((_, i) => {
+    const w = (Array.isArray(src.week) && src.week[i]) || d.week[i];
+    return { open: toMin(w.open) != null ? w.open : d.week[i].open, close: toMin(w.close) != null ? w.close : d.week[i].close, off: !!w.off };
+  });
+  return {
+    week,
+    slotDur: BK_DURS.includes(+src.slotDur) ? +src.slotDur : d.slotDur,
+    gap: BK_GAPS.includes(+src.gap) ? +src.gap : d.gap,
+    seats: Math.min(5, Math.max(1, Math.round(+src.seats) || 1))
+  };
+}
+const hours = () => BK.hours || defaultHours();
+function cleanBk(b) {
+  const name = String(b.name || "").trim().slice(0, 30);
+  const c = name ? S.customers.find(x => (x.name || "").trim() === name) : null;
+  return {
+    date: b.date, start: b.start, dur: BK_DURS.includes(+b.dur) ? +b.dur : 60,
+    name, cust: c ? c.id : "", menu: String(b.menu || "").trim().slice(0, 60), staff: String(b.staff || "").slice(0, 30),
+    src: BK_SRC.includes(b.src) ? b.src : "その他", memo: String(b.memo || "").trim().slice(0, 100),
+    createdAt: b.createdAt || Date.now(), updatedAt: Date.now()
+  };
+}
+const dayList = date => BK.list.filter(b => b.date === date).sort((a, b) => (a.start || "").localeCompare(b.start || ""));
+
+/** その日の、重なっている予約の id と理由。 */
+function clashes(date, list) {
+  const H = hours(), bs = (list || dayList(date)).filter(b => toMin(b.start) != null), out = new Map();
+  const add = (id, why) => { if (!out.has(id)) out.set(id, why); };
+  const over = (a, b) => toMin(a.start) < bkEnd(b) + H.gap && toMin(b.start) < bkEnd(a) + H.gap;
+  for (let i = 0; i < bs.length; i++) for (let j = i + 1; j < bs.length; j++) {
+    const a = bs[i], b = bs[j];
+    if (over(a, b) && a.staff && a.staff === b.staff) { add(a.id, `${a.staff}さんの予約が重なっています`); add(b.id, `${b.staff}さんの予約が重なっています`); }
+  }
+  // 同時に受けられる人数を超えていないか（いちばん混むのは、どれかの予約が始まる時刻）
+  for (const a of bs) {
+    const t = toMin(a.start), on = bs.filter(b => toMin(b.start) <= t && t < bkEnd(b) + H.gap);
+    if (on.length > H.seats) on.forEach(b => add(b.id, H.seats === 1 ? "ほかの予約と時間が重なっています" : `同時に${on.length}件になります（受けられるのは${H.seats}人）`));
+  }
+  return out;
+}
+/** 営業時間の外か、定休日か。 */
+function outOfHours(b) {
+  const w = hours().week[parse(b.date).getDay()], s = toMin(b.start);
+  if (w.off) return "定休日の予約です";
+  if (s < toMin(w.open) || bkEnd(b) > toMin(w.close)) return `営業時間（${w.open}〜${w.close}）の外にかかっています`;
+  return "";
+}
+/** その日の空き枠（開始時刻の分）。定休日は null。 */
+function freeSlots(date) {
+  const H = hours(), d = parse(date);
+  if (!d) return [];
+  const w = H.week[d.getDay()];
+  if (w.off) return null;
+  const today = todayStr();
+  if (date < today) return [];
+  const close = toMin(w.close), dur = H.slotDur, gap = H.gap;
+  let t = toMin(w.open);
+  if (date === today) { const n = new Date(), now = n.getHours() * 60 + n.getMinutes(); t = Math.max(t, Math.ceil(now / 15) * 15); }
+  const bs = dayList(date).filter(b => toMin(b.start) != null).map(b => [toMin(b.start), bkEnd(b) + gap]);
+  const out = [];
+  while (t + dur <= close && out.length < 12) {
+    const busy = bs.filter(([s, e]) => s < t + dur + gap && t < e).length;
+    if (busy < H.seats) { out.push(t); t += dur + gap; } else t += 15;
+  }
+  return out;
+}
+/** 今日から n 日分の空き枠を「11/20(木) 10:00、14:30 ／ …」の形で。 */
+function ledgerSlotsText(n) {
+  const out = [];
+  for (let i = 0; i < n; i++) {
+    const ds = addDays(todayStr(), i), fs = freeSlots(ds);
+    if (fs && fs.length) out.push(`${mdw(ds)} ${fs.slice(0, 8).map(fromMin).join("、")}`);
+  }
+  return out.join(" ／ ");
+}
+/** 投稿画像の予約表に、台帳の空き枠を入れます。 */
+function slotsFromBook() {
+  const note = $("#slots-book-note");
+  if (!BK.loaded) { note.textContent = "予約台帳を読み込んでいます。少し待ってから押してください。"; return; }
+  for (const d of P.days) {
+    const fs = freeSlots(d.date);
+    if (fs === null) { d.state = "off"; d.slots = ""; }
+    else if (!fs.length) { d.state = "full"; d.slots = ""; }
+    else { d.state = "open"; d.slots = fs.slice(0, 8).map(fromMin).join(" "); }
+  }
+  renderDays(); scheduleDraw(); renderHome();
+  note.textContent = BK.hoursSaved ? "予約台帳の空き枠を入れました。" : "空き枠を入れました。営業時間がまだ保存されていないので、予約タブで確かめてください。";
+}
+
+/* ---------- 予約の入力 ---------- */
+function fillBkForm(b) {
+  const H = hours();
+  $("#bk-date").value = b ? b.date : ($("#bk-date").value || todayStr());
+  $("#bk-start").value = b ? b.start : "";
+  $("#bk-dur").value = String(b ? b.dur : H.slotDur);
+  $("#bk-name").value = b ? b.name : "";
+  $("#bk-menu").value = b ? b.menu : "";
+  fillStaffSelect($("#bk-staff"), b ? b.staff : "", "指定なし");
+  $("#bk-src").value = b ? b.src : "LINE";
+  $("#bk-memo").value = b ? b.memo : "";
+  $("#bk-err").textContent = ""; $("#bk-warn").hidden = true; BK.armed = "";
+  $("#bk-form-title").textContent = b ? "予約を直す" : "予約を入れる";
+  $("#bk-save").textContent = b ? "直して保存" : "予約を入れる";
+  $("#bk-cancel").hidden = !b;
+}
+function readBkForm() {
+  return { date: $("#bk-date").value, start: $("#bk-start").value, dur: +$("#bk-dur").value, name: $("#bk-name").value, menu: $("#bk-menu").value,
+    staff: $("#bk-staff").value, src: $("#bk-src").value, memo: $("#bk-memo").value };
+}
+function editBk(id) {
+  const b = BK.list.find(x => x.id === id);
+  if (!b) return;
+  BK.edit = id;
+  fillBkForm(b);
+  renderBook();
+  $("#bk-form").scrollIntoView({ block: "start", behavior: "smooth" });
+}
+function stopEdit() { BK.edit = null; fillBkForm(null); renderBook(); }
+async function saveBk() {
+  const f = readBkForm(), err = $("#bk-err"), warn = $("#bk-warn"), st = $("#bk-status");
+  err.textContent = ""; st.textContent = "";
+  if (!parse(f.date)) { err.textContent = "日付を選んでください。"; return; }
+  if (toMin(f.start) == null) { err.textContent = "開始の時間を入れてください。"; return; }
+  if (!f.name.trim()) { err.textContent = "お客様の呼び名を入れてください（例：A様）。"; return; }
+  const id = BK.edit || (BK.col ? BK.col.doc().id : vid());
+  const old = BK.list.find(x => x.id === id);
+  const body = cleanBk(Object.assign({}, f, { createdAt: old && old.createdAt }));
+  // 重なり・営業時間外は、知らせてからもう一度押してもらう
+  const me = Object.assign({ id }, body);
+  const why = clashes(f.date, dayList(f.date).filter(b => b.id !== id).concat([me])).get(id) || outOfHours(me);
+  const key = JSON.stringify(body.date + body.start + body.dur + body.staff);
+  if (why && BK.armed !== key) {
+    BK.armed = key;
+    warn.textContent = `${why}。このまま入れる場合は、もう一度「${$("#bk-save").textContent}」を押してください。`;
+    warn.hidden = false;
+    return;
+  }
+  BK.armed = ""; warn.hidden = true;
+  const i = BK.list.findIndex(x => x.id === id);
+  if (i >= 0) BK.list[i] = me; else BK.list.push(me);
+  const wasEdit = !!BK.edit;
+  BK.edit = null;
+  BK.from = weekStartFor(body.date);
+  fillBkForm(null);
+  $("#bk-date").value = body.date;
+  renderBook(); renderHome();
+  st.textContent = wasEdit ? "直しました。" : `${mdw(body.date)} ${body.start} ${body.name} を入れました。`;
+  try { await queueWrite("bk-" + id, () => BK.col.doc(id).set(body)); }
+  catch (e) { err.textContent = dbErr(e); st.textContent = ""; }
+}
+async function removeBk(id) {
+  BK.list = BK.list.filter(x => x.id !== id);
+  if (BK.edit === id) stopEdit();
+  renderBook(); renderHome();
+  try { await queueWrite("bk-" + id, () => BK.col.doc(id).delete()); }
+  catch (e) { $("#bk-err").textContent = dbErr(e); }
+}
+
+/* ---------- 一覧 ---------- */
+// 表示する7日の最初の日。今日より前に戻れるのは、読み込んだ範囲まで
+function weekStartFor(date) {
+  if (date >= BK.from && date <= addDays(BK.from, 6)) return BK.from;
+  const n = Math.floor(diffDays(todayStr(), date) / 7);
+  return addDays(todayStr(), n * 7);
+}
+function freeLabel(date) {
+  const fs = freeSlots(date);
+  if (fs === null) return { t: "定休日", k: "few" };
+  if (date < todayStr()) return { t: "", k: "" };
+  if (!fs.length) return { t: "満席", k: "late" };
+  return { t: `空き ${fs.length}枠`, k: "later", list: fs.map(fromMin).join("・") };
+}
+function bkItem(b, why) {
+  const c = b.cust && S.customers.find(x => x.id === b.cust);
+  const sub = [b.menu, b.staff ? `担当 ${b.staff}` : "", b.memo].filter(Boolean).join("・");
+  const acts = h("div", { class: "bka" },
+    c ? h("button", { class: "btn ghost sm", type: "button", onclick: () => { go("karte"); select(c.id); } }, "カルテ") : null,
+    h("button", { class: "btn ghost sm", type: "button", onclick: () => editBk(b.id) }, "直す"),
+    delBtn("取消", () => removeBk(b.id)));
+  return h("li", { class: "bk" + (why ? " clash" : "") + (BK.edit === b.id ? " editing" : "") },
+    h("div", { class: "bkt", text: `${b.start}〜${fromMin(bkEnd(b))}` }),
+    h("div", { class: "bkm" }, h("b", { text: b.name || "（名前なし）" }), " ", h("span", { class: "pill " + (b.src === "ホットペッパー" ? "soon" : "few"), text: b.src }),
+      sub ? h("span", { class: "cs", text: sub }) : null),
+    acts,
+    why ? h("div", { class: "bkw", text: "⚠ " + why }) : null);
+}
+function renderBook() {
+  const wrap = $("#bk-days");
+  if (!wrap) return;
+  const from = BK.from, to = addDays(from, 6), t = todayStr();
+  $("#bk-range").textContent = `${mdw(from)}〜${mdw(to)}`;
+  $("#bk-prev").disabled = addDays(from, -7) < BK.loadFrom;
+  $("#bk-today").disabled = from === t;
+  wrap.textContent = "";
+  if (!BK.loaded) { wrap.append(h("p", { class: "hint", text: "読み込み中…" })); return; }
+  for (let i = 0; i < 7; i++) {
+    const ds = addDays(from, i), w = wd(ds), list = dayList(ds), cl = clashes(ds, list), fl = freeLabel(ds);
+    const add = h("button", { class: "btn ghost sm", type: "button", onclick: () => { if (BK.edit) stopEdit(); $("#bk-date").value = ds; $("#bk-start").focus(); $("#bk-form").scrollIntoView({ block: "start", behavior: "smooth" }); } }, "＋ 予約");
+    wrap.append(h("div", { class: "bday" + (ds === t ? " today" : "") },
+      h("div", { class: "bdh" },
+        h("span", { class: "dlabel" }, h("span", { class: "dmd", text: md(ds) }), h("span", { class: "dwd" + (w === "土" ? " sat" : w === "日" ? " sun" : ""), text: w + (ds === t ? "・今日" : "") })),
+        fl.t ? h("span", { class: "pill " + fl.k, text: fl.t }) : null,
+        h("span", { class: "free", text: fl.list || "" }),
+        ds >= t ? add : null),
+      list.length ? h("ul", { class: "cl" }, list.map(b => bkItem(b, cl.get(b.id) || outOfHours(b)))) : h("p", { class: "hint", style: "margin:0", text: "予約はありません。" })));
+  }
+}
+
+/* ---------- 営業時間 ---------- */
+function renderHours() {
+  const H = hours(), owner = S.role === "admin", wk = $("#bk-week");
+  wk.textContent = "";
+  // 月曜から並べる
+  for (const i of [1, 2, 3, 4, 5, 6, 0]) {
+    const w = H.week[i], dis = !owner;
+    const o = h("input", { type: "time", id: `bh-o${i}`, value: w.open, step: "900", disabled: dis || w.off });
+    const c = h("input", { type: "time", id: `bh-c${i}`, value: w.close, step: "900", disabled: dis || w.off });
+    const off = h("input", { type: "checkbox", id: `bh-x${i}`, checked: w.off, disabled: dis });
+    off.addEventListener("change", () => { o.disabled = c.disabled = off.checked; });
+    wk.append(h("div", { class: "hrow" },
+      h("span", { class: "wdl dwd" + (i === 6 ? " sat" : i === 0 ? " sun" : ""), text: WD[i] }),
+      h("label", { class: "sr-only", for: `bh-o${i}`, text: `${WD[i]}曜の開店` }), o, h("span", { "aria-hidden": "true", text: "〜" }),
+      h("label", { class: "sr-only", for: `bh-c${i}`, text: `${WD[i]}曜の閉店` }), c,
+      h("label", { class: "off", for: `bh-x${i}` }, off, "定休")));
+  }
+  for (const [id, v] of [["bk-slotdur", H.slotDur], ["bk-gap", H.gap], ["bk-seats", H.seats]]) { $("#" + id).value = String(v); $("#" + id).disabled = !owner; }
+  $("#bk-hours-row").hidden = !owner;
+  $("#bk-hours-hint").textContent = owner
+    ? (BK.hoursSaved ? "空き枠は「1枠の長さ」の予約が入る時間を、早い順に出します。投稿画像の予約表と、テンプレートのT6に使います。" : "まだ保存されていません。営業時間を確かめて「営業時間を保存」を押してください。")
+    : "営業時間は、オーナーだけが変更できます。";
+}
+async function saveHours() {
+  const err = $("#bk-hours-err"), st = $("#bk-hours-status");
+  err.textContent = ""; st.textContent = "";
+  const week = WD.map((_, i) => ({ open: $(`#bh-o${i}`).value, close: $(`#bh-c${i}`).value, off: $(`#bh-x${i}`).checked }));
+  const bad = week.findIndex(w => !w.off && !(toMin(w.open) != null && toMin(w.close) != null && toMin(w.open) < toMin(w.close)));
+  if (bad >= 0) { err.textContent = `${WD[bad]}曜の時間を確かめてください（閉店は開店より後に）。`; return; }
+  const body = cleanHours({ week, slotDur: $("#bk-slotdur").value, gap: $("#bk-gap").value, seats: $("#bk-seats").value });
+  BK.hours = body; BK.hoursSaved = true;
+  renderHours(); renderBook();
+  try { await BK.hoursRef.set(body); st.textContent = "保存しました。"; }
+  catch (e) { err.textContent = dbErr(e); }
+}
+
+function initBook() {
+  $("#bk-dur").append(...BK_DURS.map(n => h("option", { value: String(n) }, durLabel(n))));
+  $("#bk-slotdur").append(...BK_DURS.map(n => h("option", { value: String(n) }, durLabel(n))));
+  $("#bk-gap").append(...BK_GAPS.map(n => h("option", { value: String(n) }, n ? `${n}分` : "なし")));
+  $("#bk-seats").append(...[1, 2, 3, 4, 5].map(n => h("option", { value: String(n) }, `${n}人`)));
+  $("#bk-src").append(...BK_SRC.map(s => h("option", { value: s }, s)));
+  fillBkForm(null);
+  $("#bk-date").value = todayStr();
+  $("#bk-name").addEventListener("focus", () => {
+    const dl = $("#bk-names");
+    dl.textContent = "";
+    dl.append(...sorted().map(o => h("option", { value: o.c.name || "" })));
+  });
+  $("#bk-save").addEventListener("click", saveBk);
+  $("#bk-cancel").addEventListener("click", stopEdit);
+  ["bk-date", "bk-start", "bk-dur", "bk-staff"].forEach(id => $("#" + id).addEventListener("change", () => { BK.armed = ""; $("#bk-warn").hidden = true; }));
+  $("#bk-prev").addEventListener("click", () => { BK.from = addDays(BK.from, -7); renderBook(); });
+  $("#bk-next").addEventListener("click", () => { BK.from = addDays(BK.from, 7); renderBook(); });
+  $("#bk-today").addEventListener("click", () => { BK.from = todayStr(); renderBook(); });
+  $("#bk-hours-save").addEventListener("click", saveHours);
+  $("#slots-from-book").addEventListener("click", slotsFromBook);
+  renderHours();
+  renderBook();
+}
+function renderHomeBook() {
+  const ul = $("#h-book");
+  if (!ul) return;
+  ul.textContent = "";
+  const t = todayStr(), list = dayList(t);
+  if (!BK.loaded) { ul.append(h("li", { class: "hint", text: "読み込み中…" })); return; }
+  if (!list.length) {
+    const fs = freeSlots(t);
+    ul.append(h("li", { class: "hint", text: fs === null ? "今日は定休日です。" : "今日の予約はまだありません。" }));
+    return;
+  }
+  const cl = clashes(t, list);
+  for (const b of list) {
+    ul.append(h("li", null, h("button", { class: "ci", type: "button", onclick: () => { BK.from = t; go("book"); editBk(b.id); } },
+      h("span", { class: "cn", text: `${b.start} ${b.name}` }), h("span", { class: "pill " + (cl.has(b.id) ? "late" : "few"), text: cl.has(b.id) ? "重なり" : b.src }),
+      h("span", { class: "cs", text: [b.menu, b.staff ? `担当 ${b.staff}` : "", `〜${fromMin(bkEnd(b))}`].filter(Boolean).join("・") }))));
+  }
+}
+
 /* ========== ホーム ========== */
 function go(v) { location.hash = "#" + v; route(); window.scrollTo(0, 0); }
 function renderHome() {
   if (!$("#h-date")) return;
   renderHomeStaff();
+  renderHomeBook();
   const t = todayStr();
   $("#h-date").textContent = `今日 ${ymdw(t)}`;
   $("#h-shop").textContent = P.shop.trim() || (TP.t0.name || "").trim() || "あなたのサロン";
@@ -2129,11 +2455,13 @@ function errFrom(status, d) {
   return { code: (d && d.code) || (status === 0 ? "unavailable" : "server_error"), status, userMessage: d && d.userMessage, text: d && d.text, message: (d && d.code) || String(status) };
 }
 async function api(method, url, body, opts) {
+  // お店を切り替えている途中は、書き込まない（前のお店の内容が、次のお店に入らないように）
+  if (C.switching && method !== "GET" && url !== "/api/salons/switch") throw { code: "cancelled" };
   let res;
   try {
     res = await fetch(url, {
       method, credentials: "same-origin", cache: "no-store",
-      headers: body !== undefined ? { "Content-Type": "application/json" } : undefined,
+      headers: Object.assign(body !== undefined ? { "Content-Type": "application/json" } : {}, S.me ? { "X-Salon-Id": S.me.salon.id } : {}),
       body: body !== undefined ? JSON.stringify(body) : undefined,
       signal: opts && opts.signal
     });
@@ -2146,6 +2474,7 @@ async function api(method, url, body, opts) {
   try { d = await res.json(); } catch (e) {}
   if (res.status === 401) { banner("ログインが切れました。もう一度ログインしてください。"); setTimeout(goLogin, 1200); }
   if (res.status >= 502) netTrouble();
+  if (res.status === 409 && d && d.code === "salon_changed") { C.switching = true; banner(d.userMessage); setTimeout(() => location.reload(), 1500); }
   if (!res.ok) throw errFrom(res.status, d);
   return d;
 }
@@ -2174,7 +2503,7 @@ function docRef(kind, id) {
     }
   };
 }
-function colRef(kind) {
+function colRef(kind, query) {
   return {
     doc: id => docRef(kind, id || newDocId()),
     onSnapshot(next, onError) {
@@ -2183,7 +2512,7 @@ function colRef(kind) {
         if (stopped || document.visibilityState === "hidden") return;
         if (C.pending[kind] || Date.now() - (C.lastWrite[kind] || 0) < 2500) return;
         try {
-          const d = await api("GET", `/api/docs/${kind}`);
+          const d = await api("GET", `/api/docs/${kind}${query || ""}`);
           if (stopped || C.pending[kind] || Date.now() - (C.lastWrite[kind] || 0) < 2500) return;
           const sig = JSON.stringify(d.docs);
           if (sig === last) return;
@@ -2301,15 +2630,22 @@ const downloads = {
 
 /* ========== 起動 ========== */
 function setShop(v) { P.shop = v; $("#shop").value = v; }
-function renderAll() { renderT0(); renderTplList(); renderTplMain(); renderKarte(); renderStaff(); updateAiUI(); updateModeBar(); scheduleDraw(); }
+function renderAll() { renderT0(); renderTplList(); renderTplMain(); renderKarte(); renderStaff(); renderHours(); renderBook(); updateAiUI(); updateModeBar(); scheduleDraw(); }
 function updateModeBar() {
   const me = S.me;
   if (!me) return;
   const owner = me.user.role === "owner";
   $("#role-pill").textContent = owner ? "オーナー" : "スタッフ";
   $("#role-pill").className = "pill " + (owner ? "late" : "later");
-  $("#user-text").textContent = me.user.email + (me.ai.mock ? "（AIはテスト用の文章を返す設定です）" : me.ai.enabled ? "" : "（AIは未設定です）");
+  $("#user-text").textContent = (me.user.name || me.user.email) + (me.ai.mock ? "（AIはテスト用の文章を返す設定です）" : me.ai.enabled ? "" : "（AIは未設定です）");
   $("#tab-staff").hidden = !owner;
+  const pick = $("#salon-pick"), list = me.salons || [];
+  pick.hidden = list.length < 2;
+  if (list.length >= 2 && pick.options.length !== list.length) {
+    pick.textContent = "";
+    pick.append(...list.map(x => h("option", { value: x.id }, (x.name || "（店名未設定）") + (x.role === "owner" ? "" : "（スタッフ）"))));
+  }
+  pick.value = me.salon.id;
 }
 function startApp() {
   const run = ++C.run;
@@ -2318,6 +2654,9 @@ function startApp() {
   S.settingsRef = docRef("settings", "me");
   TP.t0Ref = docRef("t0", "main");
   S.staffCol = S.role === "admin" ? colRef("staff") : null;
+  BK.loadFrom = addDays(todayStr(), -BK_LOOKBACK);
+  BK.col = colRef("booking", `?from=${BK.loadFrom}`);
+  BK.hoursRef = docRef("hours", "main");
   $("#t0-details").open = true;
   resetForm();
   renderAll();
@@ -2348,6 +2687,22 @@ function startApp() {
   } else {
     api("GET", "/api/staff-names").then(d => { S.memberNames = d.names || []; refreshStaffOptions(); renderList(); }).catch(() => {});
   }
+  BK.col.onSnapshot(snap => {
+    if (run !== C.run) return;
+    BK.loaded = true;
+    BK.list = snap.docs.map(d => Object.assign({}, d.data(), { id: d.id }));
+    renderBook(); renderHome();
+  }, () => {
+    if (run !== C.run) return;
+    BK.loaded = true;
+    banner("予約台帳を読み込めませんでした。少し時間をおいて開き直してください。");
+    renderBook(); renderHome();
+  });
+  BK.hoursRef.get().then(s1 => {
+    if (run !== C.run) return;
+    if (s1.exists) { BK.hours = cleanHours(s1.data()); BK.hoursSaved = true; }
+    renderHours(); renderBook(); renderHome();
+  }).catch(() => {});
   S.settingsRef.get().then(s => {
     if (run !== C.run || !s.exists) return;
     applySettings(s.data() || {});
@@ -2365,6 +2720,7 @@ function startApp() {
     }
     renderT0();
     updatePromptView();
+    if (!BK.hoursSaved) { renderHours(); renderBook(); }
     renderHome();
     if (t0Count() >= 7) $("#t0-details").open = false;
   }).catch(() => {});
@@ -2429,7 +2785,15 @@ initKarte();
 initTpl();
 initStaff();
 initAssign();
+initBook();
 initInstallHint();
+$("#salon-pick").addEventListener("change", async e => {
+  const id = e.target.value;
+  e.target.disabled = true;
+  C.switching = true;
+  try { await api("POST", "/api/salons/switch", { salonId: id }); location.reload(); }
+  catch (err) { C.switching = false; e.target.disabled = false; if (S.me) e.target.value = S.me.salon.id; banner("お店を切り替えられませんでした。もう一度試してください。"); }
+});
 $("#logout-btn").addEventListener("click", async () => {
   try { await api("POST", "/api/auth/logout", {}); } catch (e) {}
   goLogin();

@@ -1,4 +1,4 @@
-import { newId, normalizeEmail, requireOwner } from "@/lib/auth";
+import { addMember, normalizeEmail, requireOwner } from "@/lib/auth";
 import { getDb } from "@/lib/db";
 import { handle, HttpError, json, originOf, readJson } from "@/lib/http";
 import { sendMail } from "@/lib/mail";
@@ -6,7 +6,11 @@ import { sendMail } from "@/lib/mail";
 export const GET = handle(async () => {
   const u = await requireOwner();
   const users = getDb()
-    .prepare("SELECT id, email, role, created_at AS createdAt, last_login_at AS lastLoginAt FROM users WHERE salon_id = ? ORDER BY created_at")
+    .prepare(
+      `SELECT u.id, u.email, u.name, m.role, m.created_at AS createdAt, u.last_login_at AS lastLoginAt
+         FROM memberships m JOIN users u ON u.id = m.user_id
+        WHERE m.salon_id = ? ORDER BY m.created_at`
+    )
     .all(u.salonId);
   return json({ users, me: u.id });
 });
@@ -17,9 +21,7 @@ export const POST = handle(async (req: Request) => {
   const email = normalizeEmail(body.email);
   const role = body.role === "owner" ? "owner" : "staff";
   if (!email) throw new HttpError(400, "bad_email", "メールアドレスの形を確かめてください。");
-  const db = getDb();
-  if (db.prepare("SELECT 1 FROM users WHERE email = ?").get(email)) throw new HttpError(409, "exists", "このメールアドレスは、すでに登録されています。");
-  db.prepare("INSERT INTO users (id, salon_id, email, role, created_at) VALUES (?, ?, ?, ?, ?)").run(newId(12), u.salonId, email, role, Date.now());
+  addMember(u.salonId, email, role);
   const url = `${originOf(req)}/login`;
   const shop = u.salonName || "サロン";
   const text = [

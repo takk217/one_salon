@@ -1,5 +1,5 @@
 import { redirect } from "next/navigation";
-import { getSessionUser } from "@/lib/auth";
+import { getSessionUser, mySalons } from "@/lib/auth";
 import SettingsClient from "./SettingsClient";
 import HelpWidget from "@/components/HelpWidget";
 import { aiStatus } from "@/lib/claude";
@@ -12,7 +12,7 @@ export default async function SettingsPage() {
   if (!u) redirect("/login");
   return (
     <>
-      <SettingsClient email={u.email} role={u.role} salonName={u.salonName} isOperator={u.isOperator} />
+      <SettingsClient email={u.email} name={u.name} role={u.role} salonId={u.salonId} salonName={u.salonName} salons={mySalons(u.id)} isOperator={u.isOperator} />
       <HelpWidget email={u.email} aiEnabled={aiStatus().enabled} version={APP_VERSION} />
     </>
   );

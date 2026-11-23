@@ -16,10 +16,10 @@ export const GET = handle(async () => {
   const salons = db
     .prepare(
       `SELECT s.id, s.name, s.created_at AS createdAt,
-              (SELECT GROUP_CONCAT(email, ' ') FROM users WHERE salon_id = s.id AND role = 'owner') AS owners,
-              (SELECT COUNT(*) FROM users WHERE salon_id = s.id) AS members,
+              (SELECT GROUP_CONCAT(u.email, ' ') FROM memberships m JOIN users u ON u.id = m.user_id WHERE m.salon_id = s.id AND m.role = 'owner') AS owners,
+              (SELECT COUNT(*) FROM memberships WHERE salon_id = s.id) AS members,
               (SELECT COUNT(*) FROM docs WHERE salon_id = s.id AND kind = 'customer') AS customers,
-              (SELECT MAX(last_login_at) FROM users WHERE salon_id = s.id) AS lastLoginAt,
+              (SELECT MAX(u.last_login_at) FROM memberships m JOIN users u ON u.id = m.user_id WHERE m.salon_id = s.id) AS lastLoginAt,
               (SELECT COALESCE(SUM(a.count), 0) FROM ai_usage a JOIN users u ON u.id = a.user_id WHERE u.salon_id = s.id AND a.day >= ?) AS ai30,
               (SELECT COUNT(*) FROM inquiries WHERE salon_id = s.id AND status = 'open') AS openInquiries
          FROM salons s ORDER BY s.created_at`

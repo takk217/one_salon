@@ -8,7 +8,7 @@ import path from "node:path";
  * あとで Postgres などに移すときは、このファイルと src/lib/docs.ts を差し替えます。
  */
 
-const SCHEMA_VERSION = 2;
+const SCHEMA_VERSION = 4;
 
 const MIGRATIONS: Record<number, string> = {
   1: `
@@ -100,6 +100,24 @@ const MIGRATIONS: Record<number, string> = {
       user_id TEXT
     );
     CREATE INDEX events_at ON events(at);
+  `,
+  // 3: ユーザー名（画面の上に出す呼び名）
+  3: `
+    ALTER TABLE users ADD COLUMN name TEXT NOT NULL DEFAULT '';
+  `,
+  // 4: 1人が複数のお店に入れるように（オーナー → お店）。役割はお店ごと。
+  //    users.salon_id は「最後に開いたお店」、sessions.salon_id は「その端末で開いているお店」。
+  4: `
+    CREATE TABLE memberships (
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      salon_id TEXT NOT NULL REFERENCES salons(id) ON DELETE CASCADE,
+      role TEXT NOT NULL CHECK (role IN ('owner', 'staff')),
+      created_at INTEGER NOT NULL,
+      PRIMARY KEY (user_id, salon_id)
+    );
+    CREATE INDEX memberships_salon ON memberships(salon_id);
+    INSERT INTO memberships (user_id, salon_id, role, created_at) SELECT id, salon_id, role, created_at FROM users;
+    ALTER TABLE sessions ADD COLUMN salon_id TEXT;
   `
 };
 

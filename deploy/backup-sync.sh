@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # 毎日のバックアップ（data/backups）を、サーバーの外（S3 や Lightsail のバケット）にも送ります。
-# .env に BACKUP_S3_URI=s3://バケット名/salon-backups を入れ、root で aws configure しておきます。
+# .env に BACKUP_S3_URI=s3://バケット名/salon-backups を入れます。
+# EC2（deploy/aws/cloudformation.yaml）なら、サーバーに付けた権限で送るので、アクセスキーは要りません。
+# それ以外のサーバーでは、root で aws configure しておきます。
 set -euo pipefail
 cd "$(dirname "$0")/.."
 URI="$(grep -E '^BACKUP_S3_URI=' .env 2>/dev/null | cut -d= -f2- | tr -d '"' || true)"

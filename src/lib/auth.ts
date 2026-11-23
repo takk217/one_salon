@@ -17,7 +17,9 @@ const CODE_MINUTES = 10;
 const MAX_ATTEMPTS = 5;
 
 export type Role = "owner" | "staff";
-export type SessionUser = { id: string; email: string; role: Role; salonId: string; salonName: string; isOperator: boolean };
+/** role は「いま開いているお店」での役割です（お店ごとに違うことがあります）。 */
+export type SessionUser = { id: string; email: string; name: string; role: Role; salonId: string; salonName: string; isOperator: boolean; sessionHash: string };
+export type SalonLink = { id: string; name: string; role: Role };
 
 export const newId = (bytes = 16) => crypto.randomBytes(bytes).toString("base64url");
 const sha256 = (s: string) => crypto.createHash("sha256").update(s).digest("hex");
@@ -110,6 +112,7 @@ function loginAs(email: string): string {
     db.transaction(() => {
       db.prepare("INSERT INTO salons (id, name, created_at) VALUES (?, '', ?)").run(salonId, now());
       db.prepare("INSERT INTO users (id, salon_id, email, role, created_at) VALUES (?, ?, ?, 'owner', ?)").run(userId, salonId, email, now());
+      db.prepare("INSERT INTO memberships (user_id, salon_id, role, created_at) VALUES (?, ?, 'owner', ?)").run(userId, salonId, now());
     })();
     user = { id: userId };
   }
@@ -134,18 +137,152 @@ export function deleteSession(token: string | undefined) {
   if (token) getDb().prepare("DELETE FROM sessions WHERE id_hash = ?").run(sha256(token));
 }
 
+/**
+ * ログイン中の人と、いま開いているお店。
+ * お店は「この端末で選んだお店」→「最後に開いたお店」→「入っているお店のどれか」の順に決めます
+ * （お店から外されたあとでも、ほかのお店に入っていれば、そちらを開きます）。
+ */
 export async function getSessionUser(): Promise<SessionUser | null> {
   const token = (await cookies()).get(SESSION_COOKIE)?.value;
   if (!token) return null;
-  const row = getDb()
+  const db = getDb();
+  const hash = sha256(token);
+  const base = db
     .prepare(
-      `SELECT u.id, u.email, u.role, u.salon_id AS salonId, s.name AS salonName
-         FROM sessions x JOIN users u ON u.id = x.user_id JOIN salons s ON s.id = u.salon_id
+      `SELECT u.id, u.email, u.name, x.salon_id AS picked, u.salon_id AS last
+         FROM sessions x JOIN users u ON u.id = x.user_id
         WHERE x.id_hash = ? AND x.expires_at > ?`
     )
-    .get(sha256(token), now()) as Omit<SessionUser, "isOperator"> | undefined;
-  if (!row) return null;
-  return { ...row, isOperator: !!operatorEmail() && row.email === operatorEmail() };
+    .get(hash, now()) as { id: string; email: string; name: string; picked: string | null; last: string } | undefined;
+  if (!base) return null;
+  type M = { salonId: string; role: Role; salonName: string };
+  const pick = db.prepare(
+    `SELECT m.salon_id AS salonId, m.role, s.name AS salonName
+       FROM memberships m JOIN salons s ON s.id = m.salon_id
+      WHERE m.user_id = ? AND m.salon_id = ?`
+  );
+  let m = (base.picked ? (pick.get(base.id, base.picked) as M | undefined) : undefined) || (pick.get(base.id, base.last) as M | undefined);
+  if (!m) {
+    m = db
+      .prepare(
+        `SELECT m.salon_id AS salonId, m.role, s.name AS salonName
+           FROM memberships m JOIN salons s ON s.id = m.salon_id
+          WHERE m.user_id = ? ORDER BY m.created_at LIMIT 1`
+      )
+      .get(base.id) as M | undefined;
+    if (!m) return null;
+  }
+  return {
+    id: base.id, email: base.email, name: base.name, role: m.role, salonId: m.salonId, salonName: m.salonName,
+    isOperator: !!operatorEmail() && base.email === operatorEmail(), sessionHash: hash
+  };
+}
+
+/**
+ * 画面が読み込んだお店と、いま開いているお店が同じか（別のタブでお店を切り替えたあとの書き込みを止めます）。
+ * ヘッダー X-Salon-Id がないとき（古い画面など）は通します。
+ */
+export function assertSameSalon(req: Request, u: SessionUser) {
+  const want = req.headers.get("x-salon-id");
+  if (want && want !== u.salonId) throw new HttpError(409, "salon_changed", "ほかの画面でお店が切り替わりました。画面を読み込み直します。");
+}
+
+/** この人が入っているお店（入った順）。 */
+export function mySalons(userId: string): SalonLink[] {
+  return getDb()
+    .prepare(
+      `SELECT s.id, s.name, m.role FROM memberships m JOIN salons s ON s.id = m.salon_id
+        WHERE m.user_id = ? ORDER BY m.created_at, s.created_at`
+    )
+    .all(userId) as SalonLink[];
+}
+
+/** 開くお店を切り替えます（この端末のログインと、次にほかの端末で開いたときの両方）。 */
+export function switchSalon(u: SessionUser, salonId: string) {
+  const db = getDb();
+  if (!db.prepare("SELECT 1 FROM memberships WHERE user_id = ? AND salon_id = ?").get(u.id, salonId)) {
+    throw new HttpError(404, "not_found", "このお店には入っていません。");
+  }
+  db.prepare("UPDATE sessions SET salon_id = ? WHERE id_hash = ?").run(salonId, u.sessionHash);
+  db.prepare("UPDATE users SET salon_id = ? WHERE id = ?").run(salonId, u.id);
+}
+
+/** オーナーがお店を増やします。作ったお店のオーナーになり、そのお店に切り替えます。 */
+export function addSalon(u: SessionUser, name: string) {
+  const db = getDb();
+  const owns = (db.prepare("SELECT COUNT(*) AS n FROM memberships WHERE user_id = ? AND role = 'owner'").get(u.id) as { n: number }).n;
+  if (!owns) throw new HttpError(403, "forbidden", "お店を追加できるのはオーナーだけです。");
+  if (owns >= 20) throw new HttpError(413, "too_many", "お店は20店までです。");
+  const salonId = newId(12);
+  db.transaction(() => {
+    db.prepare("INSERT INTO salons (id, name, created_at) VALUES (?, ?, ?)").run(salonId, name, now());
+    db.prepare("INSERT INTO memberships (user_id, salon_id, role, created_at) VALUES (?, ?, 'owner', ?)").run(u.id, salonId, now());
+  })();
+  switchSalon(u, salonId);
+  return salonId;
+}
+
+/**
+ * お店を消します（そのお店のオーナーだけ）。カルテ・予約台帳などのデータもいっしょに消えます。
+ * 自分が入っているお店が最後の1つなら消せません（ログインできなくなるため）。
+ * ほかのメンバーは、ほかのお店に入っていればそちらに移り、どこにも入っていなければアカウントごと消えます。
+ */
+export function deleteSalon(u: SessionUser, salonId: string) {
+  const db = getDb();
+  const mine = db.prepare("SELECT role FROM memberships WHERE user_id = ? AND salon_id = ?").get(u.id, salonId) as { role: Role } | undefined;
+  if (!mine) throw new HttpError(404, "not_found", "このお店には入っていません。");
+  if (mine.role !== "owner") throw new HttpError(403, "forbidden", "お店を消せるのは、そのお店のオーナーだけです。");
+  const others = db.prepare("SELECT salon_id FROM memberships WHERE user_id = ? AND salon_id <> ? ORDER BY created_at LIMIT 1").get(u.id, salonId) as { salon_id: string } | undefined;
+  if (!others) throw new HttpError(400, "last_salon", "最後の1店は消せません。先にほかのお店を追加してください。");
+  let removedUsers = 0;
+  db.transaction(() => {
+    const members = db.prepare("SELECT user_id FROM memberships WHERE salon_id = ?").all(salonId) as { user_id: string }[];
+    const nextOf = db.prepare("SELECT salon_id FROM memberships WHERE user_id = ? AND salon_id <> ? ORDER BY created_at LIMIT 1");
+    for (const { user_id } of members) {
+      const next = nextOf.get(user_id, salonId) as { salon_id: string } | undefined;
+      if (next) {
+        // users.salon_id は salons を ON DELETE CASCADE で指しているので、先に付け替えます（消えないように）。
+        db.prepare("UPDATE users SET salon_id = ? WHERE id = ? AND salon_id = ?").run(next.salon_id, user_id, salonId);
+      } else {
+        db.prepare("DELETE FROM users WHERE id = ?").run(user_id);
+        removedUsers++;
+      }
+    }
+    db.prepare("UPDATE sessions SET salon_id = NULL WHERE salon_id = ?").run(salonId);
+    db.prepare("DELETE FROM salons WHERE id = ?").run(salonId);
+  })();
+  if (u.salonId === salonId) switchSalon(u, others.salon_id);
+  return { removedUsers };
+}
+
+/** お店に人を入れます。まだいない人はアカウントを作ります。もうそのお店に入っていれば 409。 */
+export function addMember(salonId: string, email: string, role: Role) {
+  const db = getDb();
+  const t = now();
+  const existing = db.prepare("SELECT id FROM users WHERE email = ?").get(email) as { id: string } | undefined;
+  if (existing && db.prepare("SELECT 1 FROM memberships WHERE user_id = ? AND salon_id = ?").get(existing.id, salonId)) {
+    throw new HttpError(409, "exists", "この人は、もうこのお店に入っています。");
+  }
+  db.transaction(() => {
+    let userId = existing?.id;
+    if (!userId) {
+      userId = newId(12);
+      db.prepare("INSERT INTO users (id, salon_id, email, role, created_at) VALUES (?, ?, ?, ?, ?)").run(userId, salonId, email, role, t);
+    }
+    db.prepare("INSERT INTO memberships (user_id, salon_id, role, created_at) VALUES (?, ?, ?, ?)").run(userId, salonId, role, t);
+  })();
+  return { existed: !!existing };
+}
+
+/** お店から外します。どのお店にも入っていない人になったら、アカウントごと消します。 */
+export function removeMember(salonId: string, userId: string) {
+  const db = getDb();
+  db.transaction(() => {
+    db.prepare("DELETE FROM memberships WHERE user_id = ? AND salon_id = ?").run(userId, salonId);
+    const left = db.prepare("SELECT salon_id FROM memberships WHERE user_id = ? ORDER BY created_at LIMIT 1").get(userId) as { salon_id: string } | undefined;
+    if (!left) db.prepare("DELETE FROM users WHERE id = ?").run(userId);
+    else db.prepare("UPDATE users SET salon_id = ? WHERE id = ? AND salon_id = ?").run(left.salon_id, userId, salonId);
+  })();
 }
 
 export async function requireUser(): Promise<SessionUser> {
@@ -161,19 +298,15 @@ export async function requireOperator(): Promise<SessionUser> {
   return u;
 }
 
-/** お店とオーナーを作ります（運営画面の「お店を追加」）。 */
+/** お店とオーナーを作ります（運営画面の「お店を追加」）。すでにいる人なら、その人のお店が1つ増えます。 */
 export function createSalonWithOwner(name: string, email: string) {
   const db = getDb();
-  if (db.prepare("SELECT 1 FROM users WHERE email = ?").get(email)) {
-    throw new HttpError(409, "exists", "このメールアドレスは、すでにどこかのお店に登録されています。");
-  }
   const salonId = newId(12);
-  const userId = newId(12);
   db.transaction(() => {
     db.prepare("INSERT INTO salons (id, name, created_at) VALUES (?, ?, ?)").run(salonId, name, now());
-    db.prepare("INSERT INTO users (id, salon_id, email, role, created_at) VALUES (?, ?, ?, 'owner', ?)").run(userId, salonId, email, now());
+    addMember(salonId, email, "owner");
   })();
-  return { salonId, userId };
+  return { salonId };
 }
 
 export async function requireOwner(): Promise<SessionUser> {

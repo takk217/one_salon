@@ -108,29 +108,44 @@ cloudflared tunnel --url http://localhost:3000   # 表示された https://〜.t
 
 > 外から開ける状態にする前に、必ず `SHOW_LOGIN_CODE=0` にしてください（1 のままだと、登録済みのメールアドレスを知っている人がログインできてしまいます）。夜のまとめと運営画面でも注意が出ます。
 
-## 本番（AWS Lightsail ＋ Docker）
+## 本番（AWS EC2 ＋ Docker）
 
-サーバー1台（Lightsail の Linux、メモリ 1GB 以上がおすすめ）で、アプリと HTTPS の入口（Caddy）を Docker で動かします。
+サーバー1台（EC2 の t4g.micro、Ubuntu 24.04）で、アプリと HTTPS の入口（Caddy）を Docker で動かします。
+サーバー・固定IP・ファイアウォール・バックアップ用の S3・予算アラートは、`deploy/aws/cloudformation.yaml` でまとめて作ります。
 
-1. **Lightsail でインスタンスを作る**：Ubuntu 24.04、静的 IP を付ける。「ネットワーキング」で **HTTPS（443）** を開ける（22 と 80 は最初から開いています）。
-2. **ドメインを向ける**：`karte.example.com` などの A レコードを静的 IP に。
-3. **メールの送り方を決める**：Amazon SES（おすすめ）か Gmail のアプリパスワード。`SMTP_URL` に入れます。
-4. **コードを置く**：
+**費用の目安（東京リージョン）**：サーバー 約$8＋ディスク16GB 約$1.5＋固定IPv4 約$3.6 ＝ **月$13前後**。
+新しいアカウントの無料プラン（クレジット$100〜200、6か月）のあいだは、クレジットから引かれます。
+無料プランは6か月か、クレジットを使い切った時点で終わり、そのまま続けるには**有料プランへの切り替え**が必要です（切り替えないとアカウントが閉じられます）。予算アラートが、クレジットを引く前の金額でメールを送ります。
+
+1. **AWS アカウントを作る**：リージョンは「アジアパシフィック（東京）」。ルートユーザーには MFA を付ける。
+2. **メールの送り方を決める**（ログインのコードを送るのに必須）：最初は Gmail のアプリパスワードが手軽です（`smtps://you%40gmail.com:アプリパスワード@smtp.gmail.com:465`）。お店が増えたら Amazon SES に。
+3. **まとめて作る**：CloudFormation →「スタックの作成」→ **「新しいリソースを使用（標準）」**（「リソースをインポート」ではない）→「テンプレートファイルのアップロード」で `deploy/aws/cloudformation.yaml` を選ぶ。
+   スタック名は `salon-karte`、`AlertEmail` に自分のアドレス。「IAM リソースを作成することを承認します」にチェックして作成（5分ほど）。
+   予算アラートの確認メールは届かないことがあります（届くのはアラートのときだけ）。
+4. **できたものを確かめる**：スタックの「出力」に、固定IP（`PublicIpAddress`）とアプリのアドレス（`AppUrl`）が出ます。
+   ドメインがなくても `https://13-112-5-7.sslip.io` のようなアドレスで HTTPS が使えます。自分のドメインを使うときは、A レコードを固定IPに向け、あとで `.env` の `DOMAIN` と `APP_URL` を書き換えます。
+5. **サーバーに入る**：EC2 →「インスタンス」→ `salon-karte` →「接続」→「セッションマネージャー」→「接続」（SSH の鍵もポート22も使いません）。
+6. **コードを置いて起動する**：
    ```bash
-   sudo apt-get update && sudo apt-get install -y git
-   git clone https://github.com/<あなた>/<リポジトリ>.git salon && cd salon
-   sudo bash deploy/setup-lightsail.sh      # 1回目は .env を作って止まる
-   sudo nano .env                           # DOMAIN, APP_URL, OPERATOR_EMAIL, ANTHROPIC_API_KEY, SMTP_URL, MAIL_FROM
-   sudo bash deploy/setup-lightsail.sh      # 2回目で Docker を入れて起動
+   sudo -i
+   cd /opt && git clone https://github.com/<あなた>/<リポジトリ>.git salon && cd salon
+   bash deploy/setup-server.sh      # 1回目は .env を作って止まる（DOMAIN・APP_URL・BACKUP_S3_URI は自動で入る）
+   nano .env                        # OPERATOR_EMAIL, ANTHROPIC_API_KEY, SMTP_URL, MAIL_FROM
+   bash deploy/setup-server.sh      # 2回目で Docker を入れて起動（初回のビルドは15〜30分かかります）
    ```
-   セットアップは、Docker・スワップ 2GB・見張り役（2分ごと）・バックアップの送信（1時間ごと）まで入れます。
-5. `https://<DOMAIN>` を開いて、`OPERATOR_EMAIL` でログイン →「設定」→「運営画面」。
-6. （任意）**バックアップをサーバーの外にも**：Lightsail のバケット（または S3）を作り、アクセスキーを `sudo aws configure` に入れ、`.env` に `BACKUP_S3_URI=s3://バケット名/salon-backups`。aws コマンドは `sudo snap install aws-cli --classic`。
+   リポジトリが非公開なら、GitHub の「Fine-grained personal access token」（このリポジトリの Contents を読むだけ）を作り、`git clone` のパスワードに使います。
+   セットアップは、Docker・スワップ 2GB・見張り役（2分ごと）・S3 へのバックアップ送信（1時間ごと）まで入れます。S3 へはサーバーに付けた権限で送るので、アクセスキーは要りません。
+7. `AppUrl` を開いて、`OPERATOR_EMAIL` でログイン →「設定」→「運営画面」。
+
+メモ：
+- t4g.micro は CPU を使い続けると遅くなる設定にしてあります（追加料金がかからないように）。ふだんの利用では困りませんが、ビルドは時間がかかります。
+- スタックを消すとサーバーとディスク（データ）も消えます。S3 のバックアップ（60日分）は残ります。
+- Lightsail で動かす場合も、手順6の `deploy/setup-server.sh` がそのまま使えます（`.env` の DOMAIN などは手で入れる。Lightsail の「ネットワーキング」で 443 を開ける）。
 
 ### 更新
 
 ```bash
-cd salon && sudo bash deploy/update.sh    # git pull → 作り直し（数秒止まります。お店の少ない夜に）
+cd /opt/salon && sudo bash deploy/update.sh    # git pull → 作り直し（数秒止まります。お店の少ない夜に）
 ```
 
 ### 困ったとき（サーバー）
@@ -198,7 +213,7 @@ src/
     backup.ts scheduler.ts   バックアップ・サーバーの中の時計
   instrumentation.ts      サーバー起動時に時計を動かす
   client/app.js           画面の動き（モックから移植した素の JavaScript）
-deploy/                   Lightsail 用のスクリプトと Caddy の設定
+deploy/                   本番サーバー用のスクリプトと Caddy の設定（aws/ に CloudFormation）
 compose.yaml Dockerfile   本番用
 ```
 
