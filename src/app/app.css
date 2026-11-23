@@ -118,6 +118,7 @@ input[type=file]{font:inherit;font-size:14px;color:var(--ink);max-width:100%}
 .ci .cn{grid-column:1;grid-row:1;font-weight:700;overflow-wrap:anywhere}
 .ci .cs{grid-column:1;grid-row:2;font-size:12px;color:var(--sub);font-variant-numeric:tabular-nums}
 .ci .pill{grid-column:2;grid-row:1 / span 2}
+.ci .ct{grid-column:1 / span 2;grid-row:3;margin-top:4px;font-size:12px;color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .pill{display:inline-block;font-size:12px;font-weight:700;line-height:1.6;padding:2px 10px;border-radius:999px;white-space:nowrap;font-variant-numeric:tabular-nums}
 .pill.late{background:var(--warn-soft);color:var(--warn)}
 .pill.soon{background:var(--accent-soft);color:var(--accent)}

@@ -2392,10 +2392,20 @@ function renderHomeBook() {
   }
   const cl = clashes(t, list);
   for (const b of list) {
+    const prev = prevTopics(b.cust, t);
     ul.append(h("li", null, h("button", { class: "ci", type: "button", onclick: () => { BK.from = t; go("book"); editBk(b.id); } },
       h("span", { class: "cn", text: `${b.start} ${b.name}` }), h("span", { class: "pill " + (cl.has(b.id) ? "late" : "few"), text: cl.has(b.id) ? "重なり" : b.src }),
-      h("span", { class: "cs", text: [b.menu, b.staff ? `担当 ${b.staff}` : "", `〜${fromMin(bkEnd(b))}`].filter(Boolean).join("・") }))));
+      h("span", { class: "cs", text: [b.menu, b.staff ? `担当 ${b.staff}` : "", `〜${fromMin(bkEnd(b))}`].filter(Boolean).join("・") }),
+      prev ? h("span", { class: "ct", text: prev }) : null)));
   }
+}
+// 前回の来店（予約日より前でいちばん新しい来店）の要約にある話題を1行で。要約がない・話題がないときは出さない
+function prevTopics(custId, before) {
+  const c = custId && S.customers.find(x => x.id === custId);
+  if (!c) return "";
+  const v = (c.visits || []).filter(x => x.date < before).sort((a, b) => (a.date < b.date ? 1 : -1))[0];
+  const tp = v && v.summary && Array.isArray(v.summary.topics) ? v.summary.topics.filter(Boolean) : [];
+  return tp.length ? `前回（${md(v.date)}）の話題：${tp.join("、")}` : "";
 }
 
 /* ========== ホーム ========== */
